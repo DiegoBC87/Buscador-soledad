@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Base de Cédulas y Placas</title>
+  <!-- XLSX (lectura de .xlsx en navegador) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    :root {
+      --primary: #8e24aa;
+      --primary-dark: #6a1b9a;
+      --bg: #f6f6f8;
+      --text: #2b2b2b;
+    }
+    * { box-sizing: border-box }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, 'Helvetica Neue', Arial;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 20px;
+    }
+    .container {
+      width: 100%;
+      max-width: 820px;
+      background: #fff;
+      padding: 20px;
+      border-radius: 16px;
+      box-shadow: 0 10px 24px rgba(0,0,0,.08);
+    }
+    h2 {
+      margin: 0 0 18px;
+      text-align: center;
+      color: var(--primary-dark);
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: center;
+      margin-bottom: 16px;
+    }
+    input[type="text"] {
+      flex: 1 1 240px;
+      padding: 12px 14px;
+      border: 1px solid #d6c9db;
+      border-radius: 10px;
+      outline: none;
+      transition: border .15s ease, box-shadow .15s ease;
+    }
+    input[type="text"]:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(142,36,170,.12);
+    }
+    .btn {
+      flex: 1 1 100px;
+      padding: 12px 18px;
+      border-radius: 10px;
+      border: 0;
+      cursor: pointer;
+      font-weight: 600;
+      transition: transform .04s ease, background .15s ease;
+    }
+    .btn:active { transform: translateY(1px) }
+    .btn-primary { background: var(--primary); color: #fff }
+    .btn-primary:hover { background: var(--primary-dark) }
+    .btn-ghost {
+      background: transparent;
+      color: var(--primary);
+      border: 2px solid var(--primary);
+    }
+    .btn-ghost:hover { background: rgba(142,36,170,.08); }
+    .muted { color: #777; font-size: .9rem; text-align: center; margin-top: 6px }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 18px;
+      border: 1px solid #eee;
+    }
+    th, td {
+      border-top: 1px solid #eee;
+      padding: 10px 12px;
+      text-align: center;
+      word-break: break-word;
+    }
+    th {
+      background: linear-gradient(0deg, #8e24aa, #7b1fa2);
+      color: #fff;
+      position: sticky; top: 0;
+    }
+    .no-results {
+      margin-top: 14px;
+      color: #c62828;
+      text-align: center;
+      font-weight: 600;
+    }
+    .counter {
+      text-align: right;
+      font-size: .95rem;
+      color: #5d5d5d;
+      margin-top: 6px;
+    }
+    .error-box {
+      margin-top: 12px;
+      padding: 10px;
+      border-radius: 8px;
+      background: #fff3f3;
+      color: #8b0000;
+      border: 1px solid #f5c6cb;
+      font-size: 0.95rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>Base de Cédulas y Placas</h2>
+    <div class="row">
+      <input id="searchInput" type="text" placeholder="Escribe cédula o placa…" />
+      <button class="btn btn-ghost" id="btnLimpiar">Limpiar</button>
+      <button class="btn btn-primary" id="btnBuscar">Buscar</button>
+    </div>
+    <div id="counter" class="counter"></div>
+    <div id="resultados"></div>
+    <div id="error" class="error-box" style="display:none"></div>
+  </div>
+
+  <script>
+    // === CONFIGURACIÓN: pon aquí tu enlace publicado (xlsx) ===
+    const sourceUrl = "https://docs.google.com/spreadsheets/d/e/2PACX-1vSqTPJa1v80aeUuKgCwh5-CaM9S7lzDGhimQVD9xfzFh924E_S6V9YzU-iM2bpd-SB0QPLSiTxzAVgk/pub?output=xlsx";
+
+    // Proxies de respaldo (se usan solo si falla fetch directo)
+    const proxies = [
+      (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u),
+      (u) => "https://corsproxy.io/?" + encodeURIComponent(u)
+    ];
+
+    // Cache en memoria para no descargar cada vez
+    let cachedRows = null;
+    let cachedHeaders = null;
+
+    // Intenta descargar el XLSX con varias estrategias:
+    // 1) fetch directo (ideal)
+    // 2) fetch vía proxies (respaldo)
+    async function fetchWorkbookArrayBuffer() {
+      // intento directo
+      try {
+        const r = await fetch(sourceUrl);
+        if (r.ok) return await r.arrayBuffer();
+        // si responde con status no OK, lanzamos para probar proxies
+        throw new Error("Respuesta no OK: " + r.status);
+      } catch (err) {
+        // probar proxies en orden
+        for (let p of proxies) {
+          const proxyUrl = p(sourceUrl);
+          try {
+            const r2 = await fetch(proxyUrl);
+            if (r2.ok) return await r2.arrayBuffer();
+          } catch (e) {
+            // continue a siguiente proxy
+          }
+        }
+        // si llegamos aquí, ninguno funcionó
+        throw new Error("No fue posible descargar el archivo (fetch directo y proxies fallaron). " + err.message);
+      }
+    }
+
+    // Carga y parsea el Excel (usa cache si ya se cargó)
+    async function cargarExcel() {
+      if (cachedRows) return { headers: cachedHeaders, rows: cachedRows };
+
+      const resultadosDiv = document.getElementById("resultados");
+      const errorDiv = document.getElementById("error");
+      errorDiv.style.display = "none";
+      resultadosDiv.innerHTML = "";
+
+      try {
+        const arrayBuffer = await fetchWorkbookArrayBuffer();
+        const wb = XLSX.read(arrayBuffer, { type: "array" });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        // header:1 devuelve matriz donde primera fila son encabezados
+        const json = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+        cachedHeaders = json[0] || [];
+        cachedRows = json.slice(1) || [];
+        return { headers: cachedHeaders, rows: cachedRows };
+      } catch (err) {
+        // Error: mostrar mensaje claro con posible causa
+        errorDiv.style.display = "block";
+        errorDiv.innerText = "Error al obtener datos: " + err.message + "\n\n" +
+          "Posibles causas:\n" +
+          "- El archivo no está publicado como 'publico' (Archivo → Compartir → Publicar en la web).\n" +
+          "- Google está bloqueando el acceso directo (CORS). Intenté usar proxies públicos y también fallaron.\n\n" +
+          "URL intentada:\n" + sourceUrl + "\n\n" +
+          "Si el problema persiste, sube el .xlsx al repositorio GitHub (raw file) o habilita publicación pública de la hoja.";
+        throw err;
+      }
+    }
+
+    // Render tabla (cabeceras + filas)
+    function renderTabla(headers, rows) {
+      if (!rows.length) return "<p class='no-results'>No se encontraron coincidencias</p>";
+      let html = "<table><thead><tr>";
+      headers.forEach(h => html += `<th>${h ?? ""}</th>`);
+      html += "</tr></thead><tbody>";
+      rows.forEach(r => {
+        html += "<tr>";
+        headers.forEach((_, i) => html += `<td>${(r[i] ?? "")}</td>`);
+        html += "</tr>";
+      });
+      html += "</tbody></table>";
+      return html;
+    }
+
+    // Búsqueda: devuelve todas las filas que contienen el término (cualquier columna)
+    async function buscar() {
+      const qRaw = document.getElementById("searchInput").value.trim();
+      const q = qRaw.toLowerCase();
+      const container = document.getElementById("resultados");
+      const counter = document.getElementById("counter");
+      const errorDiv = document.getElementById("error");
+      errorDiv.style.display = "none";
+      counter.textContent = "";
+      container.innerHTML = "";
+
+      if (!q) {
+        container.innerHTML = "<p class='no-results'>Ingresa un valor para buscar</p>";
+        return;
+      }
+
+      try {
+        const { headers, rows } = await cargarExcel();
+        // filtro: includes para soporte parcial (si quieres exacto, usa ===)
+        const resultados = rows.filter(row =>
+          row.some(cell => String(cell ?? "").toLowerCase().includes(q))
+        );
+        container.innerHTML = renderTabla(headers, resultados);
+        counter.textContent = `Coincidencias: ${resultados.length}`;
+      } catch (err) {
+        // already mostrado en cargarExcel; sólo log
+        console.error(err);
+      }
+    }
+
+    function limpiar() {
+      document.getElementById("searchInput").value = "";
+      document.getElementById("resultados").innerHTML = "";
+      document.getElementById("counter").textContent = "";
+      document.getElementById("error").style.display = "none";
+      document.getElementById("searchInput").focus();
+    }
+
+    // eventos UI
+    document.getElementById("btnBuscar").addEventListener("click", buscar);
+    document.getElementById("btnLimpiar").addEventListener("click", limpiar);
+    document.getElementById("searchInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") buscar();
+      if (e.key === "Escape") limpiar();
+    });
+
+    // Opcional: precargar en background (mejora UX al primer búsqueda)
+    (async () => {
+      try {
+        await cargarExcel();
+        // si carga bien, no hacemos nada — se cachea en memoria
+      } catch(e){
+        // silencioso (error ya mostrado)
+      }
+    })();
+  </script>
+</body>
+</html>
